@@ -87,6 +87,7 @@ def initialize_placement_group(
             "The number of required GPUs exceeds the total number of "
             "available GPUs in the cluster.")
 
+    num_cpus = 8
     # Create a new placement group
     # bundle_0: Llumlet + AsyncPutQueueActor + Worker0, bundle_1-N-1: Worker1...WorkerN-1
     if gpu_bundling_strategy == GPUBundlingStrategy.SPREAD:
