@@ -253,10 +253,11 @@ class ManagerArgs:
                             help='instance scaling load metric')
         parser.add_argument('--dispatch-policy',
                             type=str,
-                            choices=['balanced', 'load', 'queue', 'flood', 'rr'],
+                            choices=['balanced', 'load', 'loadv2', 'queue', 'flood', 'rr'],
                             help='The request dispatch policy.\n\n'
                             '* "balanced" dispatch request to the instance with minimum requests dispatched.\n'
                             '* "load" dispatch request to the instance with lowest instance load.\n'
+                            '* "loadv2" Chord design.\n'
                             '* "queue" dispatch request to the instance with minimum waiting request queue length.\n'
                             '* "flood" dispatch request to the instance with maximum requests dispatched.\n'
                             '* "rr" dispatch requests with round-robin policy.\n')

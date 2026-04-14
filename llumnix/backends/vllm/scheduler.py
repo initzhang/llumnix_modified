@@ -27,6 +27,8 @@ from llumnix.logging.logger import init_logger
 from llumnix.llumlet.request import LlumnixRequest, RequestInferenceType, RequestStatus
 from llumnix.backends.vllm.sequence import SequenceGroupLlumnix
 
+import math
+
 
 logger = init_logger(__name__)
 
@@ -52,8 +54,8 @@ class BlockManagerLlumnix(SelfAttnBlockSpaceManager):
         self._last_access_blocks_tracker.add_seq(seq_id)
 
     def can_allocate(self, seq_group: SequenceGroup, *args, **kwargs) -> AllocStatus:
-        if seq_group.status == RequestStatus.WAITING_MIGRATING:
-            return AllocStatus.OK
+        # if seq_group.status == RequestStatus.WAITING_MIGRATING:
+        #     return AllocStatus.OK
         return super().can_allocate(seq_group, *args, **kwargs)
 
 
@@ -118,13 +120,27 @@ class SchedulerLlumnix(Scheduler):
                 seq_group.set_status(RequestStatus.RUNNING_MIGRATING)
                 return True
         return False
+    
+    
+    def remove_batched_waiting_requests(self, request_ids):
+        successful_requests = []
+        waiting = self.waiting.copy()
+        for seq_group in waiting:
+            if seq_group.request_id in request_ids and \
+               seq_group.get_seqs()[0].n_blocks * self.cache_config.block_size <= self._get_prompt_limit(seq_group):
+                self.waiting.remove(seq_group)
+                successful_requests.append(seq_group)
+        
+        return successful_requests      
 
     def remove_waiting_request(self, request_id: str) -> bool:
         for seq_group in self.waiting:
             if seq_group.request_id == request_id and \
                seq_group.get_seqs()[0].n_blocks * self.cache_config.block_size <= self._get_prompt_limit(seq_group):
                 self.waiting.remove(seq_group)
-                seq_group.set_status(RequestStatus.WAITING_MIGRATING)
+                #logger.info("request: {}, _status:{}, status: {} in scheduler before".format(seq_group.request_id, seq_group._status, seq_group.status))
+                #seq_group.set_status(RequestStatus.WAITING_MIGRATING)
+                #logger.info("request: {}, _status:{}, status: {} in scheduler after".format(seq_group.request_id, seq_group._status, seq_group.status))
                 return True
         return False
 
@@ -147,9 +163,9 @@ class SchedulerLlumnix(Scheduler):
                   token_ids: List[int]) -> List[int]:
         # Only migrate waiting request when the waiting request is the earliest arrival one
         # among the requests of dst instance's waiting queue.
-        if request_status == RequestStatus.WAITING_MIGRATING:
-            if self.waiting and request_arrival_time > self.waiting[0].arrival_time:
-                return []
+        #if request_status == RequestStatus.WAITING_MIGRATING:
+            #if self.waiting and request_arrival_time > self.waiting[0].arrival_time:
+                #return []
         block_table = self.pre_alloc_cache_dict.get(request_id, None)
         if not block_table:
             block_table = self.block_manager.get_free_blocks(block_num, token_ids)
@@ -170,18 +186,19 @@ class SchedulerLlumnix(Scheduler):
     def add_waiting_request(self, backend_request: LlumnixRequest) -> None:
         self._set_status(backend_request, status_to=SequenceStatus.WAITING)
         # pylint: disable=E0203
-        arrival_time_list = [request.arrival_time for request in self.waiting]
-        idx = bisect.bisect_right(arrival_time_list, backend_request.arrival_time)
-        if idx < len(self.waiting):
-            self.waiting.insert(idx, backend_request)
-        else:
-            self.waiting.append(backend_request)
+        #arrival_time_list = [request.arrival_time for request in self.waiting]
+        #idx = bisect.bisect_right(arrival_time_list, backend_request.arrival_time)
+        #if idx < len(self.waiting):
+        #    self.waiting.insert(idx, backend_request)
+        #else:
+        self.waiting.append(backend_request)
 
     def _allocate_and_set_running(self, seq_group: SequenceGroup) -> None:
         # Change seq status to running, but request status is still waiting_migrating.
         if seq_group.status == RequestStatus.WAITING_MIGRATING:
             logger.info("Allocate waiting migrating request {}".format(seq_group.request_id))
             # For the waiting request migrated in, blocks have already been allocated when pre alloc.
+            # not in our implementation. Since we are implementing redispatching (Eddie.)
             self._set_status(seq_group, status_to=SequenceStatus.RUNNING)
             seq_group.reset_status()
         else:
@@ -220,12 +237,17 @@ class SchedulerLlumnix(Scheduler):
         num_free_gpu_blocks = self.block_manager.get_num_free_gpu_blocks()
         num_used_gpu_blocks = num_total_gpu_blocks - num_free_gpu_blocks
         gpu_cache_usage = num_used_gpu_blocks / num_total_gpu_blocks
+        #has_over_pending_requests = False
+        max_pending = 0
+        sum_pending = 0
         if self.waiting:
             num_blocks_waiting_requests = []
             waiting_time_waiting_requests = []
             for seq_group in self.waiting:
                 num_prompt_tokens = seq_group.get_seqs()[0].get_len()
-                num_blocks = num_prompt_tokens / self.cache_config.block_size
+                num_blocks = math.ceil(num_prompt_tokens / self.cache_config.block_size)
+                sum_pending += seq_group.pending_time
+                max_pending = max(max_pending, seq_group.pending_time)
                 waiting_time = time.time() - seq_group.metrics.arrival_time
                 num_blocks_waiting_requests.append(num_blocks)
                 waiting_time_waiting_requests.append(waiting_time)
@@ -248,6 +270,8 @@ class SchedulerLlumnix(Scheduler):
             num_blocks_first_waiting_request=num_blocks_first_waiting_request,
             waiting_time_first_waiting_request=waiting_time_first_waiting_request,
             num_blocks_all_waiting_requests=num_blocks_all_waiting_requests,
+            sum_pending=sum_pending,
+            max_pending=max_pending
         )
         for seq_group in scheduled_seq_groups:
             instance_info.running_seq_lens.extend([seq.get_len() for seq in seq_group.get_seqs()])

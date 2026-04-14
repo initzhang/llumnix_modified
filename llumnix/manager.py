@@ -23,6 +23,7 @@ from functools import partial
 
 import ray
 import ray.actor
+from vllm.transformers_utils.tokenizer import get_tokenizer 
 from ray.util.placement_group import PlacementGroup
 
 from llumnix.llumlet.llumlet import Llumlet
@@ -74,6 +75,15 @@ class Manager:
                         self.job_id, self.worker_id, self.actor_id, self.node_id))
         self.actor_name = get_manager_name()
         self.manager_args = manager_args
+
+        # pre-tokenizer for dispatching.
+        print('engine args in the manager init:', engine_args)
+
+        print('Load pre_tokenizer for manager...')
+        self.pre_tokenizer = get_tokenizer(engine_args.model)
+        self.block_size = engine_args.block_size
+        if engine_args is not None and instance_args is None:
+            engine_args = None
 
         # used in global launch
         self.entrypoints_args = entrypoints_args
@@ -146,6 +156,8 @@ class Manager:
         self.scaling_down = False
         self.last_check_scale_time = time.time()
 
+        
+
         # When manager starts, it automatically connects to all existing instances.
         run_coroutine_in_new_thread(self._connect_to_instances(), blocking=True)
         asyncio.create_task(self._poll_instance_info_loop(self.polling_interval))
@@ -169,7 +181,12 @@ class Manager:
                            "and regenerate request {}.".format(NO_INSTANCE_RETRY_GENERATE_INTERVAL, request_id))
             await asyncio.sleep(NO_INSTANCE_RETRY_GENERATE_INTERVAL)
 
-        instance_id, request_expected_steps = self.global_scheduler.dispatch()
+        # we should add the part that accesses the request's memory consumption by far.
+        prompt_ = args[0]
+        prompt_len = len(self.pre_tokenizer(prompt_).input_ids)
+        req_n_blocks = (prompt_len + self.block_size - 1) // self.block_size
+        
+        instance_id, request_expected_steps = self.global_scheduler.dispatch(req_n_blocks)
         set_timestamp(server_info, 'manager_generate_timestamp', time.time())
         self.instances[instance_id].generate.remote(request_id, server_info, request_expected_steps, *args, **kwargs)
         if self.log_requests:
@@ -241,6 +258,7 @@ class Manager:
 
         instance_ids: List[str] = []
         instances: List[Llumlet] = []
+
         for _ in range(self.manager_args.initial_instances):
             instance_id = random_uuid()
             placement_group = self.launcher.init_placement_group(get_placement_group_name(instance_id), engine_args, backend_type)
@@ -288,8 +306,8 @@ class Manager:
                 if self.enable_migration and self.num_instance_info_updates != 0 \
                     and self.num_instance_info_updates % self.pair_migration_frequency == 0:
                     asyncio.create_task(self._push_migrations())
-                if self.log_instance_info:
-                    self._log_instance_infos_to_csv(instance_infos)
+                #if self.log_instance_info:
+                #    self._log_instance_infos_to_csv(instance_infos)
             # pylint: disable=W0703
             except Exception as e:
                 logger.error("Unexpected exception: {}".format(e))
@@ -300,11 +318,12 @@ class Manager:
             asyncio.create_task(self._migrate(PairMigrationConstraints.PREFILL_2_DECODE))
             asyncio.create_task(self._migrate(PairMigrationConstraints.DECODE_2_DECODE))
         else:
-            asyncio.create_task(self._migrate(PairMigrationConstraints.NO_CONSTRAINTS))
+            asyncio.create_task(self._migrate(PairMigrationConstraints.PREFILL_REROUTING))
+            # asyncio.create_task(self._migrate(PairMigrationConstraints.NO_CONSTRAINTS))
 
     async def _migrate(self, pair_migration_type: PairMigrationConstraints) -> None:
         # TODO(s5u13b): Remove the migration done callback through decentralized migration refactoring.
-        async def migrate_done_callback(ret, migrate_instance_pair: Tuple[str, str]) -> None:
+        async def migrate_done_callback(ret, migrate_instance_pair: Tuple[str, str], master_instance=None) -> None:
             if migrate_instance_pair[0] in self.instance_migrating:
                 self.instance_migrating[migrate_instance_pair[0]] = False
             if migrate_instance_pair[1] in self.instance_migrating:
@@ -327,37 +346,90 @@ class Manager:
             else:
                 migrate_out_request_ids = ret
                 if migrate_out_request_ids:
-                    migrate_out_request_id = migrate_out_request_ids[0]
-                    self.request_instance[migrate_out_request_id] = migrate_instance_pair[1]
+                    for migrate_out_request_id in migrate_out_request_ids:
+                        self.request_instance[migrate_out_request_id] = migrate_instance_pair[1]
                 if not self.manager_args.enable_pd_disagg:
-                    logger.info("Instance {}->{} migrate done, migrate request {}".format(
-                        migrate_instance_pair[0], migrate_instance_pair[1], migrate_out_request_ids))
+                    if pair_migration_type != PairMigrationConstraints.PREFILL_REROUTING:
+                        logger.info("Instance {}->{} migrate done, migrate request {}".format(
+                            migrate_instance_pair[0], migrate_instance_pair[1], migrate_out_request_ids))
+                    else:
+                        if migrate_instance_pair[0] != master_instance: 
+                            logger.info("Instance {}->{} branch to master done, prefill rerouting {} request".format(
+                                migrate_instance_pair[0], migrate_instance_pair[1], len(migrate_out_request_ids)))
+                        else:
+                            logger.info("Instance {}->{} master to branch done, prefill rerouting {} request".format(
+                                migrate_instance_pair[0], migrate_instance_pair[1], len(migrate_out_request_ids)))
 
-        def migrate_done_callback_wrapper(migrate_instance_pair: Tuple[str, str], fut) -> None:
+        def migrate_done_callback_wrapper(migrate_instance_pair: Tuple[str, str], fut, master_instance=None) -> None:
             ret = fut.result()[0]
             loop = asyncio.get_event_loop()
-            loop.create_task(migrate_done_callback(ret, migrate_instance_pair))
+            loop.create_task(migrate_done_callback(ret, migrate_instance_pair, master_instance=master_instance))
 
         try:
-            migrate_instance_pairs = self.global_scheduler.pair_migration(pair_migration_type)
             migration_tasks = []
-            for _, migrate_instance_pair in enumerate(migrate_instance_pairs):
-                src_instance_id, dst_instance_id = migrate_instance_pair
-                if self.instance_migrating[src_instance_id] or self.instance_migrating[dst_instance_id]:
-                    continue
-                self.instance_migrating[src_instance_id] = True
-                self.instance_migrating[dst_instance_id] = True
-                dst_instance_actor_handle = self.instances[dst_instance_id]
-                task = asyncio.gather(self.instances[src_instance_id].migrate_out.remote(
-                                        dst_instance_id, dst_instance_actor_handle), return_exceptions=True)
-                task.add_done_callback(partial(migrate_done_callback_wrapper, migrate_instance_pair))
-                migration_tasks.append(task)
+            # if pair_migration_type == PairMigrationConstraints.PREFILL_REROUTING:
+            src_instance_ids = self.global_scheduler.get_redispatch_src_instances()
+            if src_instance_ids is not None:
+                master_src_instance_id = src_instance_ids[0]
+                for src_instance_id in src_instance_ids:
+                    target_requests = await self.instances[src_instance_id].get_redispatch_requests.remote()
+                    if src_instance_id != master_src_instance_id:
+                        # redispatch the preempted requests to the master src instance to realize central control logically.
+                        # This is one to one, but all preempted requests from branch instance would be redispatched.
+                        if len(target_requests) != 0:
+                            target_request_ids = self.global_scheduler.post_process(target_requests)
+                            dst_instance_id = master_src_instance_id
+                            if not(self.instance_migrating[src_instance_id] or self.instance_migrating[dst_instance_id]):
+                                self.instance_migrating[src_instance_id] = True
+                                self.instance_migrating[dst_instance_id] = True
+                                dst_instance_actor_handle = self.instances[dst_instance_id]
+                                migrate_instance_pair = (src_instance_id, dst_instance_id)
+                                task = asyncio.gather(self.instances[src_instance_id].reroute_batched.remote(target_request_ids,
+                                                dst_instance_id, dst_instance_actor_handle), return_exceptions=True)
+                                task.add_done_callback(partial(migrate_done_callback_wrapper, migrate_instance_pair, master_instance=master_src_instance_id))
+                                migration_tasks.append(task)
+                    else:
+                        # Redispatch the most pending requests from the master src instance to a desired dst instance.
+                        if len(target_requests) != 0:
+                            candidate_instance_infos = self.global_scheduler.get_redispatch_dst_infos()
+                            redispatch_plans = self.global_scheduler.derive_redispatching_plans(master_src_instance_id, target_requests, candidate_instance_infos)
+                            src_instance_id = master_src_instance_id
+                            for dst_instance_id, target_request_ids in redispatch_plans.items():
+                                if not(self.instance_migrating[src_instance_id] or self.instance_migrating[dst_instance_id]):
+                                    self.instance_migrating[src_instance_id] = True
+                                    self.instance_migrating[dst_instance_id] = True
+                                    dst_instance_actor_handle = self.instances[dst_instance_id]
+                                    migrate_instance_pair = (src_instance_id, dst_instance_id)
+                                    task = asyncio.gather(self.instances[src_instance_id].reroute_batched.remote(target_request_ids,
+                                                        dst_instance_id, dst_instance_actor_handle, gather=True), return_exceptions=True)
+                                    task.add_done_callback(partial(migrate_done_callback_wrapper, migrate_instance_pair, master_instance=master_src_instance_id))
+                                    migration_tasks.append(task)
+            else:
+                pair_migration_type = PairMigrationConstraints.NO_CONSTRAINTS
+                migrate_instance_pairs = self.global_scheduler.pair_migration(pair_migration_type)
+                for _, migrate_instance_pair in enumerate(migrate_instance_pairs):
+                    src_instance_id, dst_instance_id = migrate_instance_pair
+                    if self.instance_migrating[src_instance_id] or self.instance_migrating[dst_instance_id]:
+                        continue
+                    self.instance_migrating[src_instance_id] = True
+                    self.instance_migrating[dst_instance_id] = True
+                    dst_instance_actor_handle = self.instances[dst_instance_id]
+                    task = asyncio.gather(self.instances[src_instance_id].migrate_out.remote(
+                                            dst_instance_id, dst_instance_actor_handle), return_exceptions=True)
+                    task.add_done_callback(partial(migrate_done_callback_wrapper, migrate_instance_pair))
+                    migration_tasks.append(task)
             if len(migration_tasks) > 0 and not self.manager_args.enable_pd_disagg:
-                logger.info("{} migration tasks starts.".format(len(migration_tasks)))
+                if pair_migration_type != PairMigrationConstraints.PREFILL_REROUTING:
+                    logger.info("{} migration tasks starts.".format(len(migration_tasks)))
+                else:
+                    logger.info("{} prefill reroute tasks starts.".format(len(migration_tasks)))
             await asyncio.gather(*migration_tasks, return_exceptions=True)
             if len(migration_tasks) > 0 and not self.manager_args.enable_pd_disagg:
-                logger.info("{} migration tasks ends.".format(len(migration_tasks)))
-        # pylint: disable=W0703
+                if pair_migration_type != PairMigrationConstraints.PREFILL_REROUTING:
+                    logger.info("{} migration tasks ends.".format(len(migration_tasks)))
+                else:
+                    logger.info("{} prefill reroute tasks ends.".format(len(migration_tasks)))
+    # pylint: disable=W0703
         except Exception as e:
             logger.error("Unexpected exception: {}".format(e))
             logger.error("Exception traceback: {}".format(traceback.format_exc()))

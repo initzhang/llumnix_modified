@@ -66,6 +66,8 @@ class MigrationInstanceFilter(ABC):
 
         if pair_migration_type == PairMigrationConstraints.NO_CONSTRAINTS:
             policy_filter = MigrationFilterPolicyFactory.get_policy("load")
+        elif pair_migration_type == PairMigrationConstraints.PREFILL_REROUTING:
+            policy_filter = MigrationFilterPolicyFactory.get_policy('pending')
         elif pair_migration_type in [PairMigrationConstraints.PREFILL_2_DECODE, PairMigrationConstraints.DECODE_2_DECODE]:
             policy_filter = MigrationFilterPolicyFactory.get_policy('pdd')
         else:
@@ -90,6 +92,16 @@ class LoadFilter(MigrationFilterPolicy):
         return lambda instance_info: instance_info.num_killed_requests == 0 \
             and instance_info.migration_load_metric < filter_config.migrate_out_load_threshold
 
+class PendFilter(MigrationFilterPolicy):
+    def filter_src_condition(self, filter_config: MigrationFilterConfig,
+                             pair_migration_type: PairMigrationConstraints) -> Callable[[InstanceInfo], bool]:
+        return lambda instance_info: instance_info.has_over_pending_requests
+    
+    def filter_dst_condition(self, filter_config: MigrationFilterConfig,
+                             pair_migration_type: PairMigrationConstraints) -> Callable[[InstanceInfo], bool]:
+        #eturn lambda instance_info: instance_info.num_free_gpu_blocks > 0
+        return lambda instance_info: instance_info.has_over_pending_requests
+        
 
 class PDDFilter(MigrationFilterPolicy):
     INSTANCE_FILTER_RULES = {
@@ -150,6 +162,7 @@ class MigrationFilterPolicyFactory:
     _POLICY_REGISTRY = {
         'load': LoadFilter,
         'pdd': PDDFilter,
+        'pending': PendFilter,
         'custom': CustomFilter,
     }
 

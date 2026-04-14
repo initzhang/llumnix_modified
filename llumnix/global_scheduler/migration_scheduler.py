@@ -32,7 +32,8 @@ class MigrationScheduler:
 
         self.pair_migration_policy = PairMigrationPolicyFactory.get_policy(
             pair_migration_policy, migrate_out_load_threshold=migrate_out_load_threshold)
-
+        self.redispatch_policy = PairMigrationPolicyFactory.get_policy('urgency', \
+        migrate_out_load_threshold=migrate_out_load_threshold)
         self.num_instances = 0
         self.instance_id_set: Set[str] = set()
         self.instance_info: Dict[str, InstanceInfo] = None
@@ -46,11 +47,23 @@ class MigrationScheduler:
             dst_filter=lambda _: not is_group_kind_migration_backend)
         self.migration_filter.register_filter("migration_backend_init_filter", migration_backend_init_filter)
 
+    def get_redispatch_src_instances(self):
+        return self.redispatch_policy.get_src_instances(self.instance_info.values())
+
+    def get_redispatch_dst_instance(self, src_instance_id, target_request):
+        return self.redispatch_policy.get_dst_instance(self.instance_info.values(), src_instance_id, target_request)
+
     # migration_filter must ensure that the specific instance_info does not appear in both src and dst simultaneously
     def pair_migration(self, pair_migration_type: PairMigrationConstraints) -> List[Tuple[str, str]]:
         src_instance_infos, dst_instance_infos = self.migration_filter.filter_instances(
             self.instance_info.values(), pair_migration_type)
         return self.pair_migration_policy.pair_migration(src_instance_infos, dst_instance_infos)
+    
+    def pair_migration_reroute(self, pair_migration_type: PairMigrationConstraints) -> List[Tuple[str, str]]: 
+        # The logic here is to find the src instance with the maximum pending time.
+        # The dst instance is not yet determined.
+        return self.pair_migration_policy_reroute.pair_migration(self.instance_info.values(), self.instance_info.values())
+
 
     def update_instance_infos(self, instance_info: Dict[str, InstanceInfo]) -> None:
         self.instance_info = instance_info

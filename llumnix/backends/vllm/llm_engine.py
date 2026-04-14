@@ -379,17 +379,30 @@ class BackendVLLM(BackendInterface):
     async def add_request(self, request_id: str, server_info: ServerInfo, expected_steps: int, *args, **kwargs) -> None:
         await self.engine.add_request(request_id, server_info, expected_steps, *args, **kwargs)
 
+    def commit_dst_requests_batched(self, backend_requests: List[SequenceGroupLlumnix]) -> None:
+        """Commit the dst requests after migration."""
+        if not backend_requests:
+            return
+        for backend_request in backend_requests:
+            self.commit_dst_request(backend_request)
+
     def commit_dst_request(self, backend_request: SequenceGroupLlumnix) -> None:
         seq = backend_request.get_seqs()[0]
         seq.seq_id = next(self.engine.seq_counter)
-        logger.info("pop request {} from pre_alloc_cache_dict".format(backend_request.request_id))
-        pre_alloc_blocks = self.engine.scheduler[0].pre_alloc_cache_dict.pop(backend_request.request_id)
-        self.engine.scheduler[0].block_manager.add_block_table(pre_alloc_blocks, seq.seq_id)
-        backend_request.reset_migration_args_dst()
-        assert RequestStatus.is_migrating(backend_request.status), \
+        print("commit_dst_request: {}, status: {}".format(backend_request.request_id, backend_request.status))
+        if backend_request.status != RequestStatus.WAITING:
+            # print('backend_request id:{}, backend_request status:{} in dst engine'.format(backend_request.request_id, backend_request.status))
+            # print("pop request {} from pre_alloc_cache_dict".format(backend_request.request_id))
+            pre_alloc_blocks = self.engine.scheduler[0].pre_alloc_cache_dict.pop(backend_request.request_id)
+            self.engine.scheduler[0].block_manager.add_block_table(pre_alloc_blocks, seq.seq_id)
+            assert RequestStatus.is_migrating(backend_request.status), \
             "The status of request migrated to dst instance should be  \
              RequestStatus.WAITING_MIGRATING or RequestStatus.RUNNING_MIGRATING"
-        if backend_request.status == RequestStatus.WAITING_MIGRATING:
+        backend_request.reset_migration_args_dst()
+        
+        if backend_request.status == RequestStatus.WAITING:
+            # set to waiting status.
+            backend_request.set_status(RequestStatus.WAITING)
             self.add_waiting_request(backend_request)
         else: # RUNNING_MIGRATING:
             backend_request.reset_status()
@@ -446,6 +459,9 @@ class BackendVLLM(BackendInterface):
 
     def _remove_running_request(self, request_id: str) -> bool:
         return self.engine.scheduler[0].remove_running_request(request_id)
+
+    def remove_batched_waiting_requests(self, *args, **kwargs):
+        return self.engine.scheduler[0].remove_batched_waiting_requests(*args, **kwargs)
 
     def remove_waiting_request(self, *args, **kwargs) -> bool:
         return self.engine.scheduler[0].remove_waiting_request(*args, **kwargs)

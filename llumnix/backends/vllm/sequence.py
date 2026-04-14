@@ -21,6 +21,9 @@ class SequenceGroupLlumnix(SequenceGroup, LlumnixRequest):
         SequenceGroup.__init__(self, request_id, *args, **kwargs)
         LlumnixRequest.__init__(self, request_id, server_info, expected_steps)
 
+        self.over_pend = False
+        self.pending_time = 0
+
     @property
     def block_size(self) -> int:
         return self.get_seqs()[0].block_size

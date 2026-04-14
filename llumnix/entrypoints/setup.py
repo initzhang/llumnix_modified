@@ -38,41 +38,33 @@ logger = init_logger(__name__)
 
 
 def launch_ray_cluster(port: int) -> subprocess.CompletedProcess:
-    head_node_ip = os.getenv('HEAD_NODE_IP')
-    node_ip_address = get_ip_address()
     try:
-        # Stop the existing ray processes on the node first.
         subprocess.run(['ray', 'stop'], check=True, text=True, capture_output=True)
     except subprocess.CalledProcessError as e:
         logger.error("'ray stop' failed with: \n{}".format(e.stderr))
         sys.exit(1)
-    # Need to specify the head node ip through environment variable currently.
-    if head_node_ip is None:
-        logger.error("Environment variable 'HEAD_NODE_IP' should be set for ray cluster launch.")
+
+    head_cmd = f"ray start --head --port={port}"
+    try:
+        result = subprocess.run(
+            ['ray', 'start', '--head', f'--port={port}'],
+            check=True, text=True, capture_output=True
+        )
+    except subprocess.CalledProcessError as e:
+        logger.error("'{}' failed with: \n{}".format(head_cmd, e.stderr))
         sys.exit(1)
-    ray_start_command = None
-    if 'HEAD_NODE' in os.environ:
-        ray_start_command = f"ray start --head --node-ip-address={node_ip_address} --port={port}"
-        try:
-            result = subprocess.run(['ray', 'start', '--head', f'--port={port}'], check=True, text=True, capture_output=True)
-        except subprocess.CalledProcessError as e:
-            logger.error("'{}' failed with: \n{}".format(ray_start_command, e.stderr))
-            sys.exit(1)
-    else:
-        ray_start_command = f"ray start --address={head_node_ip}:{port} --node-ip-address={node_ip_address}"
-        for attempt in range(MAX_RAY_RESTART_TIMES):
-            try:
-                # wait about 2 mins by default
-                result = subprocess.run(['ray', 'start', f'--address={head_node_ip}:{port}'], check=True, text=True, capture_output=True)
-                break
-            except subprocess.CalledProcessError as e:
-                if attempt < MAX_RAY_RESTART_TIMES:
-                    logger.warning("Execute '{}' repeatedly until the head node starts.".format(ray_start_command))
-                    time.sleep(RAY_RESTART_INTERVAL)
-                else:
-                    logger.error("'{}' failed after {} attempts with: \n{}".format(ray_start_command, attempt, e.stderr))
-                    sys.exit(1)
-    logger.info("'{}' succeeed with: \n{}".format(ray_start_command, result.stdout))
+    logger.info("'{}' succeeded with: \n{}".format(head_cmd, result.stdout))
+
+    head_address = f"10.120.47.123:{port}"
+    worker_shell_cmd = f"bash -i -c 'conda activate llumnix && ray start --address={head_address}'"
+    ssh_cmd = ['ssh', 'xzhanggb@ACD1-49', worker_shell_cmd]
+    try:
+        worker_result = subprocess.run(ssh_cmd, check=True, text=True, capture_output=True)
+    except subprocess.CalledProcessError as e:
+        logger.error("SSH worker start on ACD1-49 failed with: \n{}".format(e.stderr))
+        sys.exit(1)
+    logger.info("Worker on ACD1-49 joined cluster: \n{}".format(worker_result.stdout))
+
     return result
 
 def connect_to_ray_cluster(head_node_ip: str = None,
@@ -118,7 +110,8 @@ def init_llumnix_components(entrypoints_args: EntrypointsArgs,
                             engine_args,
                             launch_args: LaunchArgs,
                             ) -> Tuple[Manager, List[str], List[Llumlet], QueueServerBase]:
-    manager = init_manager(manager_args)
+    #manager = init_manager(manager_args)
+    manager = init_manager(manager_args, engine_args=engine_args)
 
     backend_type: BackendType = launch_args.backend_type
     request_output_queue_type: QueueType = QueueType(entrypoints_args.request_output_queue_type)

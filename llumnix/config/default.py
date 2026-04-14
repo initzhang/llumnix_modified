@@ -85,12 +85,18 @@ _C.MANAGER.ENABLE_PDD_NODE_AFFINITY_SCHEDULING = False
 # -------------------------- DISPATCH CONFIGURATION ---------------------------
 # Request dispatch policy
 _C.MANAGER.DISPATCH_POLICY = 'load'
+# Request redispatch policy
+_C.MANAGER.REDISPATCH_POLICY = 'load'
 # Number of candidate instances for dispatch policy
 _C.MANAGER.TOPK_RANDOM_DISPATCH = 1
+# Redispatch threshold
+_C.MANAGER.REDISPATCH_THRESHOLD = 1.0
 
 # -------------------------- MIGRATION CONFIGURATION --------------------------
 # Enable migrate requests between instances
 _C.MANAGER.ENABLE_MIGRATION = False
+# Eanble prefill request rerouting
+_C.MANAGER.ENABLE_REROUTING = False
 # Pair migration frequency
 _C.MANAGER.PAIR_MIGRATION_FREQUENCY = 1
 # Pair migration policy
@@ -130,6 +136,8 @@ _C.INSTANCE.PROFILING_RESULT_FILE_PATH = None
 # ------------------------- LOAD METRICS CONFIGURATION ------------------------
 # Instance dispatch load metric
 _C.INSTANCE.DISPATCH_LOAD_METRIC = 'remaining_steps'
+# Instance redispatch load metric
+_C.INSTANCE.REDISPATCH_LOAD_METRIC = 'remaining_steps'
 # Instance migration load metric
 _C.INSTANCE.MIGRATION_LOAD_METRIC = 'remaining_steps'
 

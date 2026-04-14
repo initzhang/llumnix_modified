@@ -25,6 +25,7 @@ logger = init_logger(__name__)
 class PairMigrationConstraints(str, Enum):
     """Target of Migration."""
     NO_CONSTRAINTS = "NO_CONSTRAINTS"
+    PREFILL_REROUTING = "PREFILL_REROUTING"
     # Enable the prefill-decode disaggregration.
     DECODE_2_DECODE = "DECODE_2_DECODE"
     PREFILL_2_DECODE = "PREFILL_2_DECODE"
@@ -50,6 +51,50 @@ class PairMigrationPolicy(ABC):
         )
         return sorted_instance_infos
 
+class Urgency(PairMigrationPolicy):
+    def pair_migration(self,
+                       src_instance_infos: List[InstanceInfo],
+                       dst_instance_infos: List[InstanceInfo],
+                       ) -> List[Tuple[str, str]]:
+        return
+
+    def get_src_instances(self, src_instance_infos):
+        filtered_src_instance_infos = list(filter(lambda x: x.num_waiting_requests > 0, src_instance_infos))
+        if len(filtered_src_instance_infos) != 0:
+            sorted_src_instance_infos = sorted(src_instance_infos, key=lambda instance_info: getattr(instance_info, 'num_waiting_requests'),
+                                                 reverse=True)
+            target_src = [x.instance_id for x in sorted_src_instance_infos]
+        else:
+            target_src = None
+
+        return target_src
+    
+    def get_dst_instance(self, dst_instance_infos, src_instance_id, target_request):
+        req_n_blocks = target_request.n_blocks
+
+        tot_used_blocks = [getattr(instance_info, 'num_used_gpu_blocks') for instance_info in dst_instance_infos]
+        waiting_blocks = [getattr(instance_info, 'num_blocks_all_waiting_requests') for instance_info in dst_instance_infos]
+        num_waiting_requests = [getattr(instance_info, 'num_waiting_requests') for instance_info in dst_instance_infos]
+        sum_pend_time = [getattr(instance_info, 'sum_pending') for instance_info in dst_instance_infos]
+        max_pend_time = [getattr(instance_info, 'max_pending') for instance_info in dst_instance_infos]
+        avg_pend_time = [getattr(instance_info, 'sum_pending') / (getattr(instance_info, 'num_waiting_requests') + 1e-5) for instance_info in dst_instance_infos]
+
+        filtered_dst_instance_infos = list(filter(lambda x: x.num_free_gpu_blocks - x.num_watermark_blocks - req_n_blocks > 0, dst_instance_infos))
+        if len(filtered_dst_instance_infos) != 0:
+            sorted_instance_infos = sorted(filtered_dst_instance_infos, key=lambda x: x.num_free_gpu_blocks / (x.num_running_requests + 1e-5), reverse=True)
+            target_dst = sorted_instance_infos[0].instance_id
+            if target_dst == src_instance_id:
+                logger.info("Try redispatching, but current instance is the best choice, so no redispatching")
+                target_dst = None
+            else:
+                logger.info("At redispatching waiting requests:{}, sum_pending_time:{}, max_pending_time:{}, avg_pending_time:{}".format(num_waiting_requests, sum_pend_time, max_pend_time, avg_pend_time))
+                logger.info("At redispatching blocks distribution, used: {}, waiting:{}".format(tot_used_blocks, waiting_blocks))
+                logger.info("Redispatching success. Target request block:{}, free space in new dst:{}".format(req_n_blocks, sorted_instance_infos[0].num_free_gpu_blocks))
+        else:
+            logger.info("Try redispatching, but no instance is available, so no redispatching")
+            target_dst = None
+        return target_dst
+        
 
 class Balanced(PairMigrationPolicy):
     def pair_migration(self,
@@ -90,6 +135,7 @@ class PairMigrationPolicyFactory:
     _POLICY_REGISTRY = {
         'balanced': Balanced,
         'defrag': Defrag,
+        'urgency': Urgency,
     }
 
     @classmethod

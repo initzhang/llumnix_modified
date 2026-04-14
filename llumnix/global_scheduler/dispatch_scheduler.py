@@ -34,11 +34,11 @@ class DispatchScheduler:
         self.total_num_requests = 0
         self.instance_num_requests: Dict[str, int] = {}
 
-    def dispatch(self) -> str:
+    def dispatch(self, req_n_blocks) -> str:
         self.total_num_requests += 1
         dispatch_instance_id = self.dispatch_policy.dispatch(self.instance_num_requests,
                                                              self.instance_info.values(),
-                                                             self.topk_random_dispatch)
+                                                             self.topk_random_dispatch, req_n_blocks=req_n_blocks)
         self.instance_num_requests[dispatch_instance_id] += 1
         if self.total_num_requests % DISPATCH_LOG_FREQUENCY == 0:
             logger.info("dispatch scheduler total_dispatched_requests: {}".format(self.total_num_requests))

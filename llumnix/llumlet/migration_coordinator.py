@@ -56,6 +56,10 @@ class MigrationCoordinator:
             logger.error("Unexpected exception: {}".format(e))
             logger.error("Exception traceback: {}".format(traceback.format_exc()))
             raise
+    
+    async def migrate_out_batched_waiting_requests(self, migrate_out_requests):
+        successful_requests = self.backend_engine.remove_batched_waiting_requests(migrate_out_requests)
+        return successful_requests
 
     async def migrate_out_waiting_request(self,
                                           migrate_in_ray_actor: "ray.actor.ActorHandle",
@@ -67,16 +71,6 @@ class MigrationCoordinator:
             if not found:
                 return MigrationStatus.ABORTED_SRC
             self.backend_engine.add_migrating_out_request_last_stage(migrate_out_request)
-            dst_blocks = await migrate_in_ray_actor.execute_migration_method \
-                                    .remote("migrate_in_pre_alloc", migrate_out_request.request_id,
-                                                                    migrate_out_request.status,
-                                                                    migrate_out_request.request_arrival_time,
-                                                                    migrate_out_request.prefill_num_blocks,
-                                                                    migrate_out_request.token_ids)
-            if len(dst_blocks) != migrate_out_request.prefill_num_blocks:
-                self.backend_engine.add_waiting_request(migrate_out_request)
-                self.backend_engine.remove_migrating_out_request_last_stage(migrate_out_request)
-                return MigrationStatus.ABORTED_DST
 
             return MigrationStatus.FINISHED
         except Exception as e:
@@ -193,6 +187,7 @@ class MigrationCoordinator:
                                                          block_num,
                                                          token_ids)
         if len(pre_alloc_blocks) != block_num:
+            print('fail to alloc, required {}, but only {} allocated'.format(block_num, len(pre_alloc_blocks)))
             # failed to alloc, abort request
             self.free_dst_pre_alloc_cache(request_id)
         return pre_alloc_blocks

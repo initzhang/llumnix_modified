@@ -56,6 +56,9 @@ class InstanceInfo:
     waiting_time_first_waiting_request: int = 0
     num_blocks_all_waiting_requests: int = 0
     num_blocks_last_running_request: int = 0
+    sum_pending: int = 0
+    #has_over_pending_requests: bool = False
+    max_pending: int = 0
 
     # cache state
     num_cached_request_ids: int = 0

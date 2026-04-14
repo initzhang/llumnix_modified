@@ -13,6 +13,7 @@
 
 from typing import Deque, List
 import numpy as np
+import time
 
 from llumnix.llumlet.request import LlumnixRequest, RequestStatus, RequestInferenceType
 from llumnix.backends.backend_interface import BackendInterface
@@ -22,6 +23,13 @@ class LocalMigrationScheduler:
     def __init__(self, request_migration_policy: str, backend_engine: BackendInterface) -> None:
         self.request_migration_policy = request_migration_policy
         self.backend_engine = backend_engine
+
+    #get_migrate_out_requests_reroute
+
+    def get_redispatch_requests(self,) -> List[LlumnixRequest]:
+        migrate_out_requests = self._get_pending_requests()
+        return migrate_out_requests
+
 
     def get_migrate_out_requests(self, min_request_len=0, max_request_len=np.inf) -> List[LlumnixRequest]:
         # Requests meet the strict pre-migration always have higher prioirity than other migration policy.
@@ -62,6 +70,12 @@ class LocalMigrationScheduler:
         ]
         return filtered_running
 
+    def _filter_waiting_queue_reroute(self, waiting):
+        filtered_waiting = [request for request in waiting]
+        #if not batched:
+        filtered_waiting.sort(key=lambda x: x.pending_time, reverse=True)
+        return filtered_waiting
+
     def _filter_waiting_queue(self, waiting, min_request_len, max_request_len):
         filtered_waiting = [
             request for request in waiting \
@@ -90,6 +104,23 @@ class LocalMigrationScheduler:
         shortest_seq_group = min((request for request in filtered_running), \
                                   key=lambda request: request.request_len, default=None)
         return [shortest_seq_group] if shortest_seq_group is not None else []
+
+    def _get_pending_requests(self) -> List[LlumnixRequest]:
+        waiting: Deque[LlumnixRequest] = self.backend_engine.get_waiting_queue()
+        filtered_waiting = self._filter_waiting_queue_reroute(waiting)
+        return filtered_waiting if filtered_waiting else []
+
+    def _get_pending_most_request(self, batched=False, active=False) -> List[LlumnixRequest]:
+        waiting: Deque[LlumnixRequest] = self.backend_engine.get_waiting_queue()
+        filtered_waiting = self._filter_waiting_queue_reroute(waiting, batched=batched)
+        if not active:
+            return filtered_waiting[0] if filtered_waiting else None
+        else:
+            if not batched:
+                return [filtered_waiting[0]] if filtered_waiting else []
+            else:
+                return filtered_waiting if filtered_waiting else []
+
 
     def _get_first_waiting_request(self, min_request_len, max_request_len) -> List[LlumnixRequest]:
         waiting: Deque[LlumnixRequest] = self.backend_engine.get_waiting_queue()
