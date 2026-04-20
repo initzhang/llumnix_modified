@@ -253,14 +253,16 @@ class ManagerArgs:
                             help='instance scaling load metric')
         parser.add_argument('--dispatch-policy',
                             type=str,
-                            choices=['balanced', 'load', 'loadv2', 'queue', 'flood', 'rr'],
+                            choices=['balanced', 'load', 'loadv2', 'queue', 'flood', 'rr', 'vllm_balanced'],
                             help='The request dispatch policy.\n\n'
                             '* "balanced" dispatch request to the instance with minimum requests dispatched.\n'
                             '* "load" dispatch request to the instance with lowest instance load.\n'
                             '* "loadv2" Chord design.\n'
                             '* "queue" dispatch request to the instance with minimum waiting request queue length.\n'
                             '* "flood" dispatch request to the instance with maximum requests dispatched.\n'
-                            '* "rr" dispatch requests with round-robin policy.\n')
+                            '* "rr" dispatch requests with round-robin policy.\n'
+                            '* "vllm_balanced" dispatch request to the instance with the lowest value of '
+                            'num_running_requests + 4 * num_waiting_requests.\n')
         parser.add_argument('--topk-random-dispatch',
                             type=int,
                             help='number of candidate random dispatch instances for dispatch policy.\n\n'
