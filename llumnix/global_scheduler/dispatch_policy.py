@@ -144,6 +144,23 @@ class RoundRobin(DispatchPolicy):
         return target_instance_id
 
 
+class Vllm_Balanced(DispatchPolicy):
+    def dispatch(self,
+                 instance_num_requests: Dict[str, int],
+                 available_instance_infos: List[InstanceInfo],
+                 topk_random_dispatch: int,
+                 req_n_blocks = None) -> str:
+        sorted_instance_infos = sorted(
+            available_instance_infos,
+            key=lambda info: info.num_running_requests + 4 * info.num_waiting_requests
+        )
+        instance_id = sorted_instance_infos[0].instance_id
+        logger.info("dispatch to {}, R(running + 4*waiting): {}".format(
+            instance_id,
+            sorted_instance_infos[0].num_running_requests + 4 * sorted_instance_infos[0].num_waiting_requests))
+        return instance_id
+
+
 class DispatchPolicyFactory:
     _POLICY_REGISTRY = {
         'flood': Flood,
@@ -152,6 +169,7 @@ class DispatchPolicyFactory:
         'queue': Queue,
         'rr': RoundRobin,
         'loadv2': Loadv2,
+        'vllm_balanced': Vllm_Balanced,
     }
 
     @classmethod
