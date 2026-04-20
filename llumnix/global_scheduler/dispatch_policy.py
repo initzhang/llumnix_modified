@@ -154,6 +154,8 @@ class Vllm_Balanced(DispatchPolicy):
             available_instance_infos,
             key=lambda info: info.num_running_requests + 4 * info.num_waiting_requests
         )
+        # num_running + 4 * num_waiting is the load balancing logic of vLLM's data parallel serving
+        # https://github.com/vllm-project/vllm/blob/77fd2c863147a01c75e1080523425dea68fa75d7/vllm/v1/engine/core_client.py#L1367
         instance_id = sorted_instance_infos[0].instance_id
         logger.info("dispatch to {}, R(running + 4*waiting): {}".format(
             instance_id,
