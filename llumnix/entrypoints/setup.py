@@ -44,18 +44,24 @@ def launch_ray_cluster(port: int) -> subprocess.CompletedProcess:
         logger.error("'ray stop' failed with: \n{}".format(e.stderr))
         sys.exit(1)
 
+    #head_cmd = f"CUDA_VISIBLE_DEVICES=0,1,2,3 ray start --head --port={port}"
     head_cmd = f"ray start --head --port={port}"
+    ray_env = os.environ.copy()
+    #ray_env["CUDA_VISIBLE_DEVICES"] = "0,1,2,3"
     try:
         result = subprocess.run(
             ['ray', 'start', '--head', f'--port={port}'],
-            check=True, text=True, capture_output=True
+            check=True, text=True, capture_output=True,
+            env=ray_env,
         )
     except subprocess.CalledProcessError as e:
         logger.error("'{}' failed with: \n{}".format(head_cmd, e.stderr))
         sys.exit(1)
     logger.info("'{}' succeeded with: \n{}".format(head_cmd, result.stdout))
 
+    # executed on ACD1-34, commands below will connect and join ACD1-49 automatically
     head_address = f"10.120.47.123:{port}"
+    #worker_shell_cmd = f"bash -i -c 'conda activate llumnix && CUDA_VISIBLE_DEVICES=0,1,2,3 ray start --address={head_address}'"
     worker_shell_cmd = f"bash -i -c 'conda activate llumnix && ray start --address={head_address}'"
     ssh_cmd = ['ssh', 'xzhanggb@ACD1-49', worker_shell_cmd]
     try:
